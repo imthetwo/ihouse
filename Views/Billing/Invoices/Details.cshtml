@@ -142,7 +142,7 @@
                             <tr>
                                 <td>@item.ItemType</td>
                                 <td>@(item.Description ?? "-")</td>
-                                <td>@item.Quantity.ToString("N2")</td>
+                                <td>@item.Quantity.ToString("N2") @item.Unit</td>
                                 <td>@item.UnitPrice.ToString("C2", usd)</td>
                                 <td class="fw-semibold">
                                     @item.Amount.ToString("C2", usd)

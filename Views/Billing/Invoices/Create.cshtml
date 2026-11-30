@@ -115,6 +115,7 @@
                                 </div>
 
                             </div>
+                            <p id="contractUtilities" class="small mt-3 mb-0" aria-live="polite"></p>
 
                         </div>
                     </div>
@@ -171,8 +172,7 @@
                 <div class="alert alert-info mt-4 mb-0">
                     <i class="bi bi-info-circle me-2"></i>
 
-                    The invoice amount will be calculated
-                    automatically from the contract's monthly rent.
+                    The invoice includes rent, configured services and eligible maintenance. Metered services use the previous month's readings, starting no earlier than the contract start date.
                 </div>
 
                 <!-- ACTIONS -->
@@ -186,6 +186,7 @@
 
                     <button type="submit"
                             class="btn btn-primary"
+                            disabled
                             id="createInvoiceButton">
 
                         <i class="bi bi-receipt me-2"></i>

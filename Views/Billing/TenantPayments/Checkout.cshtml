@@ -146,6 +146,8 @@
                             <thead>
                                 <tr>
                                     <th>Description</th>
+                                    <th class="text-end">Quantity</th>
+                                    <th class="text-end">Unit Price</th>
                                     <th class="text-end">Amount</th>
                                 </tr>
                             </thead>
@@ -170,6 +172,8 @@
                                                 }
                                             </td>
 
+                                            <td class="text-end">@item.Quantity.ToString("N2") @item.Unit</td>
+                                            <td class="text-end">@item.UnitPrice.ToString("C2", usd)</td>
                                             <td class="text-end fw-semibold">
                                                 @item.Amount.ToString("C2", usd)
                                             </td>
@@ -179,7 +183,7 @@
                                 else
                                 {
                                     <tr>
-                                        <td colspan="2"
+                                        <td colspan="4"
                                             class="text-center text-muted py-4">
                                             No invoice items recorded.
                                         </td>
@@ -475,7 +479,7 @@
                         {
                             <a asp-controller="PayPal" asp-action="Cancel" asp-route-token="@ViewBag.PendingPayPalOrderId"
                                class="btn btn-outline-secondary w-100 mb-3">Cancel PayPal checkout</a>
-                            <p class="small text-muted">Cancellation is only available before PayPal starts processing your payment.</p>
+                            <p class="small text-muted">You can cancel a new checkout before approving it in PayPal.</p>
                         }
                         <!-- CASH FORM -->
                         <form asp-controller="TenantPayments"

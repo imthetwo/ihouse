@@ -15,6 +15,7 @@ public sealed record PayPalOrderDetails
     public string? CaptureStatus { get; init; }
     public string? CapturePendingReason { get; init; }
     public decimal? CapturedAmount { get; init; }
+    public string? CaptureCurrency { get; init; }
     public decimal OrderAmount { get; init; }
     public string Currency { get; init; } = "";
     public string? ReferenceId { get; init; }
@@ -242,6 +243,7 @@ public sealed class PayPalService
         string? captureStatus = null;
         string? capturePendingReason = null;
         decimal? capturedAmount = null;
+        string? captureCurrency = null;
 
         if (purchaseUnit.TryGetProperty(
                 "payments",
@@ -251,6 +253,8 @@ public sealed class PayPalService
                 out var captures) &&
             captures.ValueKind == JsonValueKind.Array)
         {
+            if (captures.GetArrayLength() > 1)
+                throw new InvalidOperationException("Expected at most one capture for this PayPal order.");
             foreach (var capture in captures.EnumerateArray())
             {
                 string? currentStatus =
@@ -261,8 +265,10 @@ public sealed class PayPalService
                     captureId = GetString(capture, "id");
                     captureStatus = currentStatus;
 
-                    capturedAmount = ReadAmount(
-                        capture.GetProperty("amount"));
+                    var reportedAmount = capture.GetProperty("amount");
+                    capturedAmount = ReadAmount(reportedAmount);
+                    captureCurrency = GetString(reportedAmount, "currency_code");
+                    capturePendingReason = null;
 
                     break;
                 }
@@ -282,11 +288,12 @@ public sealed class PayPalService
             }
         }
 
+        var approvalUrl = FindApprovalUrl(root);
         return new PayPalOrderDetails
         {
             OrderId = orderId,
             Status = status,
-            ApprovalUrl = FindApprovalUrl(root),
+            ApprovalUrl = IsValidApprovalUrl(approvalUrl) ? approvalUrl : null,
             ReferenceId = GetString(
                 purchaseUnit,
                 "reference_id"),
@@ -295,7 +302,8 @@ public sealed class PayPalService
             CaptureId = captureId,
             CaptureStatus = captureStatus,
             CapturePendingReason = capturePendingReason,
-            CapturedAmount = capturedAmount
+            CapturedAmount = capturedAmount,
+            CaptureCurrency = captureCurrency
         };
     }
 
@@ -304,7 +312,8 @@ public sealed class PayPalService
             decimal amount,
             int invoiceId,
             string returnUrl,
-            string cancelUrl)
+            string cancelUrl,
+            string requestId)
     {
         if (amount <= 0 ||
             decimal.Round(amount, 2) != amount)
@@ -354,7 +363,7 @@ public sealed class PayPalService
             HttpMethod.Post,
             "v2/checkout/orders",
             payload,
-            Guid.NewGuid().ToString("N"));
+            requestId);
 
         var order = ParseOrder(response.RootElement);
 
@@ -397,24 +406,14 @@ public sealed class PayPalService
     }
 
     public async Task<PayPalOrderDetails> CaptureOrderAsync(
-        string orderId)
+        PayPalOrderDetails existing)
     {
-        // Check the existing order first.
-        // Never capture an order that already has a completed payment.
-        var existing = await GetOrderAsync(orderId);
-
-        if (existing.IsCaptured ||
-            existing.IsFailed ||
-            existing.Status == "COMPLETED")
+        if (existing.Status != "APPROVED" || existing.CaptureId != null || existing.IsCapturePending || existing.IsFailed)
         {
             return existing;
         }
 
-        if (existing.Status != "APPROVED")
-        {
-            return existing;
-        }
-
+        var orderId = existing.OrderId;
         try
         {
             using var response = await SendAsync(

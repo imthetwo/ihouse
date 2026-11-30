@@ -1,5 +1,6 @@
 
 @model ihouse.Models.Contract
+@using ihouse.Models.Enums
 
 @{
     ViewData["Title"] = "Contract Details";
@@ -7,6 +8,7 @@
 
     var usd = System.Globalization.CultureInfo
         .GetCultureInfo("en-US");
+    var services = Model.ContractServices.Where(service => service.IsActive).OrderBy(service => service.ServiceType).ToList();
 }
 
 <div class="container-fluid py-4">
@@ -32,12 +34,12 @@
 
                 <div class="col-md-6">
                     <p class="text-muted mb-1">Start Date</p>
-                    <h6>@Model.ContractStartDate</h6>
+                    <h6>@Model.ContractStartDate.ToString("dd/MM/yyyy")</h6>
                 </div>
 
                 <div class="col-md-6">
                     <p class="text-muted mb-1">End Date</p>
-                    <h6>@Model.ContractEndDate</h6>
+                    <h6>@Model.ContractEndDate.ToString("dd/MM/yyyy")</h6>
                 </div>
 
                 <div class="col-md-6">
@@ -56,6 +58,30 @@
                 </div>
 
             </div>
+
+            <hr class="my-4" />
+
+            <h5 class="fw-bold mb-3">Contract Service Rates</h5>
+            @if (services.Count == 0)
+            {
+                <p class="text-muted">No rates set on this contract.</p>
+            }
+            else
+            {
+                <dl class="row mb-0">
+                    @foreach (var service in services)
+                    {
+                        var unit = service.ServiceType switch
+                        {
+                            ServiceType.Electricity => " / kWh",
+                            ServiceType.Water => " / m³",
+                            _ => " / month"
+                        };
+                        <dt class="col-sm-4">@service.ServiceType</dt>
+                        <dd class="col-sm-8">@service.UnitPrice.ToString("C2", usd)@unit</dd>
+                    }
+                </dl>
+            }
 
             <hr class="my-4" />
 

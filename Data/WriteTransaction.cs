@@ -8,13 +8,14 @@ public static class WriteTransaction
     // Requests changing the same group wait for one another, even on different servers.
     // ReadCommitted makes validation see the changes committed by the previous request.
     public static async Task<IDbContextTransaction> BeginWriteAsync(
-        this ApplicationDbContext db, int group)
+        this ApplicationDbContext db, params int[] groups)
     {
         var transaction = await db.Database.BeginTransactionAsync();
         try
         {
-            await db.Database.ExecuteSqlInterpolatedAsync(
-                $"SELECT pg_advisory_xact_lock(73421, {group})");
+            foreach (var group in groups.Distinct().Order())
+                await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"SELECT pg_advisory_xact_lock(73421, {group})");
             return transaction;
         }
         catch

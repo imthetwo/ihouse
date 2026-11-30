@@ -1,4 +1,4 @@
-﻿using ihouse.Data;
+using ihouse.Data;
 using ihouse.Models;
 using ihouse.Models.Enums;
 using ihouse.Services;
@@ -12,6 +12,7 @@ namespace ihouse.Controllers;
 [Authorize(Roles = "Tenant")]
 public class TenantPaymentsController : Controller
 {
+    internal const string PayPalInitializationPrefix = "INIT-V2-";
     private readonly ApplicationDbContext _context;
     private readonly UserManager<ApplicationUser> _userManager;
     private readonly PayPalService _paypal;
@@ -53,11 +54,14 @@ public class TenantPaymentsController : Controller
                     t.PaymentMethod == PaymentMethod.PayPal &&
                     t.Status == PaymentTransactionStatus.Pending);
 
+        string? userId = _userManager.GetUserId(User);
         ViewBag.PendingPayPalOrderId = await _context.PaymentTransactions
-            .Where(t => t.InvoiceId == id && t.PaymentMethod == PaymentMethod.PayPal &&
+            .Where(t => t.InvoiceId == id &&
+                t.PaymentMethod == PaymentMethod.PayPal &&
                 t.Status == PaymentTransactionStatus.Pending &&
-                t.RequestedByUserId == _userManager.GetUserId(User))
-            .Select(t => t.OrderId).FirstOrDefaultAsync();
+                t.RequestedByUserId == userId)
+            .Select(t => t.OrderId)
+            .FirstOrDefaultAsync();
         return View(invoice);
     }
 
@@ -66,12 +70,26 @@ public class TenantPaymentsController : Controller
     public async Task<IActionResult> RequestCash(int invoiceId)
     {
         await using var write = await _context.BeginWriteAsync(WriteTransaction.Invoices);
-        // Older versions could leave an unfinished local placeholder after a crash.
-        await _context.PaymentTransactions
-            .Where(t => t.InvoiceId == invoiceId && t.Status == PaymentTransactionStatus.Pending &&
-                t.OrderId.StartsWith("INIT-") && t.CreatedAt < DateTime.UtcNow.AddMinutes(-2))
-            .ExecuteUpdateAsync(s => s.SetProperty(t => t.Status, PaymentTransactionStatus.Expired)
-                .SetProperty(t => t.CompletedAt, (DateTime?)DateTime.UtcNow));
+        // Don cac yeu cau khoi tao cu bi bo do; khong het han order PayPal that.
+        DateTime expiredBefore = DateTime.UtcNow.AddMinutes(-2);
+        var unfinishedRequests = await _context.PaymentTransactions
+            .Where(t => t.InvoiceId == invoiceId &&
+                t.Status == PaymentTransactionStatus.Pending &&
+                t.OrderId.StartsWith("INIT-") && !t.OrderId.StartsWith(PayPalInitializationPrefix) &&
+                t.CreatedAt < expiredBefore)
+            .ToListAsync();
+
+        foreach (var request in unfinishedRequests)
+        {
+            request.Status = PaymentTransactionStatus.Expired;
+            request.CompletedAt = DateTime.UtcNow;
+        }
+
+        if (unfinishedRequests.Count > 0)
+        {
+            await _context.SaveChangesAsync();
+        }
+
         var invoice = await GetTenantInvoiceAsync(invoiceId);
 
         if (invoice == null)
@@ -143,12 +161,26 @@ public class TenantPaymentsController : Controller
     public async Task<IActionResult> PayWithPayPal(int invoiceId)
     {
         await using var write = await _context.BeginWriteAsync(WriteTransaction.Invoices);
-        // Older versions could leave an unfinished local placeholder after a crash.
-        await _context.PaymentTransactions
-            .Where(t => t.InvoiceId == invoiceId && t.Status == PaymentTransactionStatus.Pending &&
-                t.OrderId.StartsWith("INIT-") && t.CreatedAt < DateTime.UtcNow.AddMinutes(-2))
-            .ExecuteUpdateAsync(s => s.SetProperty(t => t.Status, PaymentTransactionStatus.Expired)
-                .SetProperty(t => t.CompletedAt, (DateTime?)DateTime.UtcNow));
+        // Expire abandoned initialization requests without expiring actual PayPal orders.
+        DateTime expiredBefore = DateTime.UtcNow.AddMinutes(-2);
+        var unfinishedRequests = await _context.PaymentTransactions
+            .Where(t => t.InvoiceId == invoiceId &&
+                t.Status == PaymentTransactionStatus.Pending &&
+                t.OrderId.StartsWith("INIT-") && !t.OrderId.StartsWith(PayPalInitializationPrefix) &&
+                t.CreatedAt < expiredBefore)
+            .ToListAsync();
+
+        foreach (var request in unfinishedRequests)
+        {
+            request.Status = PaymentTransactionStatus.Expired;
+            request.CompletedAt = DateTime.UtcNow;
+        }
+
+        if (unfinishedRequests.Count > 0)
+        {
+            await _context.SaveChangesAsync();
+        }
+
         var invoice = await GetTenantInvoiceAsync(invoiceId);
 
         if (invoice == null)
@@ -196,6 +228,9 @@ public class TenantPaymentsController : Controller
 
                 return RedirectToCheckout(invoiceId);
             }
+
+            if (pending.OrderId.StartsWith(PayPalInitializationPrefix, StringComparison.Ordinal))
+                return await InitializePayPalAsync(pending, write);
 
             if (pending.OrderId.StartsWith("INIT-"))
             {
@@ -252,8 +287,8 @@ public class TenantPaymentsController : Controller
                 }
 
                 // Awaiting customer approval.
-                if (order.Status is
-                    "CREATED" or "PAYER_ACTION_REQUIRED")
+                if (order.Status == "CREATED" ||
+                    order.Status == "PAYER_ACTION_REQUIRED")
                 {
                     if (!string.IsNullOrWhiteSpace(order.ApprovalUrl))
                     {
@@ -264,16 +299,6 @@ public class TenantPaymentsController : Controller
                 TempData["Error"] =
                     "Your payment has not been confirmed. Please check its status again later.";
 
-                return RedirectToCheckout(invoiceId);
-            }
-            catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound &&
-                pending.CreatedAt < DateTime.UtcNow.AddHours(-3))
-            {
-                pending.Status = PaymentTransactionStatus.Expired;
-                pending.CompletedAt = DateTime.UtcNow;
-                await _context.SaveChangesAsync();
-                await write.CommitAsync();
-                TempData["Error"] = "The previous PayPal order has expired. You can choose another payment method.";
                 return RedirectToCheckout(invoiceId);
             }
             catch (Exception ex)
@@ -298,7 +323,7 @@ public class TenantPaymentsController : Controller
             InvoiceId = invoiceId,
 
             OrderId =
-                "INIT-" + Guid.NewGuid().ToString("N"),
+                PayPalInitializationPrefix + Guid.NewGuid().ToString("N"),
 
             PaymentMethod = PaymentMethod.PayPal,
 
@@ -311,6 +336,29 @@ public class TenantPaymentsController : Controller
             Status = PaymentTransactionStatus.Pending,
             CreatedAt = DateTime.UtcNow
         };
+
+        _context.PaymentTransactions.Add(transaction);
+        await _context.SaveChangesAsync();
+        await write.CommitAsync();
+        await write.DisposeAsync();
+
+        await using var initialization = await _context.BeginWriteAsync(WriteTransaction.Invoices);
+        await _context.Entry(transaction).ReloadAsync();
+        if (transaction.Status != PaymentTransactionStatus.Pending ||
+            !transaction.OrderId.StartsWith(PayPalInitializationPrefix, StringComparison.Ordinal))
+            return RedirectToCheckout(invoiceId);
+        return await InitializePayPalAsync(transaction, initialization);
+    }
+
+    private async Task<IActionResult> InitializePayPalAsync(PaymentTransaction transaction,
+        Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction write)
+    {
+        var invoiceId = transaction.InvoiceId;
+        if (transaction.CreatedAt < DateTime.UtcNow.AddHours(-5))
+        {
+            TempData["Error"] = "PayPal checkout could not be verified. Contact your property manager before paying again.";
+            return RedirectToCheckout(invoiceId);
+        }
 
         try
         {
@@ -327,13 +375,13 @@ public class TenantPaymentsController : Controller
                 Request.Scheme)!;
 
             var result = await _paypal.CreateOrderAsync(
-                balance,
+                transaction.AmountUSD,
                 invoiceId,
                 returnUrl,
-                cancelUrl);
+                cancelUrl,
+                transaction.OrderId[PayPalInitializationPrefix.Length..]);
 
             transaction.OrderId = result.OrderId;
-            _context.PaymentTransactions.Add(transaction);
             await _context.SaveChangesAsync();
             await write.CommitAsync();
 
@@ -347,8 +395,7 @@ public class TenantPaymentsController : Controller
                 invoiceId);
 
             TempData["Error"] =
-                "We couldn't open PayPal checkout. " +
-                "Please try again.";
+                "We couldn't confirm that PayPal checkout opened. Use Check Payment Status to resume the same request.";
 
             return RedirectToCheckout(invoiceId);
         }
@@ -369,14 +416,17 @@ public class TenantPaymentsController : Controller
         if (string.IsNullOrWhiteSpace(userId))
             return null;
 
-        return await _context.Invoices
+        // only take invoices that belong to the current tenant
+        var invoices = _context.Invoices
             .AsNoTracking()
             .Include(i => i.Payments)
             .Include(i => i.InvoiceItems)
-            .FirstOrDefaultAsync(i =>
-                i.Id == invoiceId &&
-                _context.ContractTenants.Any(ct =>
-                    ct.ContractId == i.ContractId &&
-                    ct.Tenant.ApplicationUserId == userId));
+            .Where(i => i.Id == invoiceId);
+
+        invoices = invoices.Where(i => _context.ContractTenants.Any(ct =>
+            ct.ContractId == i.ContractId &&
+            ct.Tenant.ApplicationUserId == userId));
+
+        return await invoices.FirstOrDefaultAsync();
     }
 }

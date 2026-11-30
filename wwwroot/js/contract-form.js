@@ -7,6 +7,7 @@
     );
 
     dateInputs.forEach(function (input) {
+        if (!(input instanceof HTMLInputElement)) return;
         input.addEventListener("click", function () {
             if (typeof input.showPicker === "function") {
                 try {
@@ -36,8 +37,8 @@
     );
 
     if (
-        !searchInput ||
-        !tenantIdInput ||
+        !(searchInput instanceof HTMLInputElement) ||
+        !(tenantIdInput instanceof HTMLInputElement) ||
         !resultsBox ||
         !container
     ) {
@@ -53,25 +54,25 @@
     let debounceTimer = null;
     let currentRequest = null;
 
-    function hideResults() {
+    const hideResults = () => {
         resultsBox.style.display = "none";
 
         searchInput.setAttribute(
             "aria-expanded",
             "false"
         );
-    }
+    };
 
-    function showResults() {
+    const showResults = () => {
         resultsBox.style.display = "block";
 
         searchInput.setAttribute(
             "aria-expanded",
             "true"
         );
-    }
+    };
 
-    function showMessage(message) {
+    const showMessage = (message) => {
         resultsBox.replaceChildren();
 
         const element = document.createElement("div");
@@ -84,18 +85,18 @@
         resultsBox.appendChild(element);
 
         showResults();
-    }
+    };
 
-    function selectTenant(tenant) {
+    const selectTenant = (tenant) => {
         tenantIdInput.value = tenant.id;
 
         searchInput.value =
             tenant.name + " (ID: " + tenant.id + ")";
 
         hideResults();
-    }
+    };
 
-    function renderResults(tenants) {
+    const renderResults = (tenants) => {
         resultsBox.replaceChildren();
 
         if (!Array.isArray(tenants) || tenants.length === 0) {
@@ -139,7 +140,7 @@
         });
 
         showResults();
-    }
+    };
 
     async function searchTenants(term) {
         if (currentRequest) {
@@ -256,9 +257,7 @@
             resultsBox.querySelectorAll("button")
         );
 
-        const index = buttons.indexOf(
-            document.activeElement
-        );
+        const index = buttons.findIndex(button => button === document.activeElement);
 
         if (index === -1) {
             return;
@@ -279,7 +278,7 @@
 
     // CLOSE WHEN CLICKING OUTSIDE
     document.addEventListener("click", function (event) {
-        if (!container.contains(event.target)) {
+        if (event.target instanceof Node && !container.contains(event.target)) {
             hideResults();
         }
     });

@@ -169,6 +169,7 @@ public class ContractsController : Controller
         ContractFormViewModel model)
     {
         await using var write = await _context.BeginWriteAsync(WriteTransaction.Rooms);
+        await _context.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(73421, {WriteTransaction.Prices})");
         bool isAdmin = User.IsInRole("Admin");
 
         // Staff can only create Pending contracts
@@ -318,12 +319,9 @@ public class ContractsController : Controller
             Status = contract.Status
         };
 
-        var prices = await _context.ServicePrices.AsNoTracking().ToListAsync();
         model.ServicePriceIds = contract.ContractServices.Where(c => c.IsActive)
-            .Select(c => prices.Where(p => p.ServiceType == c.ServiceType && p.Price == c.UnitPrice)
-                .OrderByDescending(p => p.IsActive).Select(p => p.Id).FirstOrDefault())
-            .Where(id => id > 0).ToList();
-        await LoadOptions(model.PrimaryTenantId);
+            .Select(c => -c.Id).ToList();
+        await LoadOptions(model.PrimaryTenantId, id);
 
         return View(model);
     }
@@ -417,11 +415,12 @@ public class ContractsController : Controller
             ModelState.AddModelError("", "This contract has invoices. Keep its room, tenant and dates unchanged; create a new contract instead.");
         }
 
+        await _context.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(73421, {WriteTransaction.Prices})");
         await ValidateContract(model, id);
 
         if (!ModelState.IsValid)
         {
-            await LoadOptions(model.PrimaryTenantId);
+            await LoadOptions(model.PrimaryTenantId, id);
 
             return View(model);
         }
@@ -568,7 +567,7 @@ public class ContractsController : Controller
     // ==========================================
 
     private async Task LoadOptions(
-        int? selectedTenantId = null)
+        int? selectedTenantId = null, int? contractId = null)
     {
         // ======================================
         // LOAD ROOMS
@@ -576,11 +575,19 @@ public class ContractsController : Controller
 
         var servicePrices = await _context.ServicePrices.AsNoTracking()
             .OrderBy(p => p.ServiceType).ThenBy(p => p.EffectiveFrom).ToListAsync();
-        ViewBag.ServiceOptions = servicePrices.Select(p => new SelectListItem
+        var options = servicePrices.Where(p => p.IsActive).Select(p => new SelectListItem
             {
                 Value = p.Id.ToString(),
-                Text = p.ServiceType + " - $" + p.Price + " (" + p.EffectiveFrom + ")" + (p.IsActive ? "" : " [inactive]")
+                Text = $"{p.ServiceType} - ${p.Price:0.00} (from {p.EffectiveFrom:dd/MM/yyyy}{(p.EffectiveTo is { } end ? $" to {end:dd/MM/yyyy}" : "")})"
             }).ToList();
+        if (contractId.HasValue)
+        {
+            var agreed = await _context.ContractServices.AsNoTracking()
+                .Where(s => s.ContractId == contractId && s.IsActive).ToListAsync();
+            options.InsertRange(0, agreed.Select(s => new SelectListItem(
+                $"{s.ServiceType} - ${s.UnitPrice:0.00} (agreed rate)", (-s.Id).ToString())));
+        }
+        ViewBag.ServiceOptions = options;
         var rooms = await _context.Rooms
             .AsNoTracking()
             .OrderBy(r => r.RoomNumber)
@@ -634,16 +641,18 @@ public class ContractsController : Controller
 
         var selectedPrices = await _context.ServicePrices
             .Where(p => model.ServicePriceIds.Contains(p.Id)).ToListAsync();
-        if (selectedPrices.Count != model.ServicePriceIds.Distinct().Count() ||
-            selectedPrices.GroupBy(p => p.ServiceType).Any(g => g.Count() > 1))
+        var retained = await _context.ContractServices.AsNoTracking()
+            .Where(s => s.ContractId == currentId && s.IsActive && model.ServicePriceIds.Contains(-s.Id)).ToListAsync();
+        var types = selectedPrices.Select(p => p.ServiceType).Concat(retained.Select(s => s.ServiceType)).ToList();
+        if (types.Count != model.ServicePriceIds.Distinct().Count() || types.Distinct().Count() != types.Count)
             ModelState.AddModelError("", "Select at most one valid price for each service type.");
-        // Previously selected prices may be inactive; their agreed price stays valid.
-        var existingServices = currentId.HasValue
-            ? await _context.ContractServices.Where(c => c.ContractId == currentId.Value && c.IsActive).ToListAsync()
-            : new List<ContractService>();
-        if (selectedPrices.Any(p => !p.IsActive && !existingServices.Any(c =>
-                c.ServiceType == p.ServiceType && c.UnitPrice == p.Price)))
-            ModelState.AddModelError("", "New services must use an active price.");
+        var rateDate = model.ContractStartDate;
+        var today = DateOnly.FromDateTime(DateTime.Today);
+        if (currentId.HasValue && rateDate < today && today <= model.ContractEndDate)
+            rateDate = today;
+        if (selectedPrices.Any(p => !p.IsActive || p.EffectiveFrom > rateDate ||
+            (p.EffectiveTo.HasValue && p.EffectiveTo < rateDate)))
+            ModelState.AddModelError("", $"New services must use a rate effective on {rateDate:dd/MM/yyyy}.");
 
         if (model.ContractEndDate <= model.ContractStartDate)
         {
@@ -724,8 +733,11 @@ public class ContractsController : Controller
     private async Task SetServices(Contract contract, List<int> priceIds)
     {
         var prices = await _context.ServicePrices.Where(p => priceIds.Contains(p.Id)).ToListAsync();
-        _context.ContractServices.RemoveRange(contract.ContractServices);
-        contract.ContractServices.Clear();
+        foreach (var service in contract.ContractServices.Where(s => !priceIds.Contains(-s.Id)).ToList())
+        {
+            _context.ContractServices.Remove(service);
+            contract.ContractServices.Remove(service);
+        }
         foreach (var price in prices)
             contract.ContractServices.Add(new ContractService
             {

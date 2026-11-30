@@ -64,6 +64,7 @@ public class PaymentController : Controller
 
         var model = new PaymentFormViewModel
         {
+            ReceiptRequestId = Guid.NewGuid(),
             PaymentMethod = PaymentMethod.Cash,
 
             PaymentDate = TimeZoneInfo.ConvertTimeFromUtc(
@@ -99,6 +100,12 @@ public class PaymentController : Controller
         model.TransactionCode = null;
 
         ModelState.Remove(nameof(model.TransactionCode));
+        if (model.ReceiptRequestId == Guid.Empty)
+        {
+            model.ReceiptRequestId = Guid.NewGuid();
+            ModelState.Remove(nameof(model.ReceiptRequestId));
+            ModelState.AddModelError("", "Please confirm the cash payment again.");
+        }
 
         DateTime paymentDateUtc = default;
 
@@ -146,6 +153,12 @@ public class PaymentController : Controller
         {
             await using var transaction =
                 await _context.BeginWriteAsync(WriteTransaction.Invoices);
+
+            var receiptCode = $"CASH-{model.ReceiptRequestId:N}";
+            var recorded = await _context.Payments.AsNoTracking()
+                .SingleOrDefaultAsync(p => p.TransactionCode == receiptCode);
+            if (recorded != null)
+                return RedirectToAction(nameof(Details), new { id = recorded.Id });
 
             var invoice = await _context.Invoices
                 .Include(i => i.Payments)
@@ -220,7 +233,7 @@ public class PaymentController : Controller
                 Amount = model.Amount,
                 PaymentDate = paymentDateUtc,
                 PaymentMethod = PaymentMethod.Cash,
-                TransactionCode = null
+                TransactionCode = receiptCode
             };
 
             _context.Payments.Add(payment);
@@ -232,12 +245,6 @@ public class PaymentController : Controller
                 newPaid >= invoice.TotalAmount
                     ? InvoiceStatus.Paid
                     : InvoiceStatus.PartiallyPaid;
-
-            // Save first to generate Payment.Id.
-            await _context.SaveChangesAsync();
-
-            payment.TransactionCode =
-                $"CASH-{payment.Id:D6}";
 
             await _context.SaveChangesAsync();
 

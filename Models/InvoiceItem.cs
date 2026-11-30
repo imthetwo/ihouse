@@ -18,8 +18,15 @@ public class InvoiceItem
     [StringLength(500)]
     public string? Description { get; set; }
 
-    [Range(typeof(decimal), "0.01", "1000000")]
+    [Range(typeof(decimal), "0", "1000000")]
     public decimal Quantity { get; set; }
+
+    public string? Unit => ItemType switch
+    {
+        InvoiceItemType.Electricity => "kWh",
+        InvoiceItemType.Water => "m³",
+        _ => null
+    };
 
     [Range(typeof(decimal), "0", "100000000")]
     public decimal UnitPrice { get; set; }

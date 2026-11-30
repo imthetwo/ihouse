@@ -4,7 +4,9 @@ document.addEventListener("DOMContentLoaded", function () {
     const form = document.getElementById("connectContractForm");
     const input = document.getElementById("code");
     const button = document.getElementById("connectSubmitButton");
-    if (!form || !input || !button) return;
+    const buttonText = document.getElementById("connectButtonText");
+    if (!(form instanceof HTMLFormElement) || !(input instanceof HTMLInputElement) ||
+        !(button instanceof HTMLButtonElement)) return;
     form.addEventListener("submit", function (event) {
         input.value = input.value.trim();
         if (button.disabled || !input.value) {
@@ -13,6 +15,6 @@ document.addEventListener("DOMContentLoaded", function () {
             return;
         }
         button.disabled = true;
-        document.getElementById("connectButtonText").textContent = "Connecting...";
+        if (buttonText) buttonText.textContent = "Connecting...";
     });
 });

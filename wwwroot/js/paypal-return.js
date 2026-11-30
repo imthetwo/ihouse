@@ -7,7 +7,7 @@ document.addEventListener("DOMContentLoaded", function () {
 
     const processing = document.getElementById("paypalProcessing");
 
-    if (!form || !button) {
+    if (!(form instanceof HTMLFormElement) || !(button instanceof HTMLButtonElement)) {
         return;
     }
 
@@ -15,7 +15,7 @@ document.addEventListener("DOMContentLoaded", function () {
         'input[name="orderId"]'
     );
 
-    const orderId = orderInput
+    const orderId = orderInput instanceof HTMLInputElement
         ? orderInput.value.trim()
         : "";
 

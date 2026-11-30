@@ -31,14 +31,16 @@ document.addEventListener("DOMContentLoaded", () => {
 
     // Paid invoices do not have payment forms.
     if (
-        !cashRadio ||
-        !paypalRadio ||
+        !(cashRadio instanceof HTMLInputElement) ||
+        !(paypalRadio instanceof HTMLInputElement) ||
         !cashOption ||
         !paypalOption ||
         !cashInfo ||
         !paypalInfo ||
         !cashForm ||
-        !paypalForm
+        !paypalForm ||
+        !(cashButton instanceof HTMLButtonElement) ||
+        !(paypalButton instanceof HTMLButtonElement)
     ) {
         return;
     }
@@ -47,7 +49,7 @@ document.addEventListener("DOMContentLoaded", () => {
     // UPDATE SELECTED PAYMENT METHOD
     // ========================================
 
-    function updatePaymentMethod() {
+    const updatePaymentMethod = () => {
         const isCash = cashRadio.checked;
 
         cashOption.classList.toggle("selected", isCash);
@@ -58,7 +60,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
         cashForm.classList.toggle("d-none", !isCash);
         paypalForm.classList.toggle("d-none", isCash);
-    }
+    };
 
     // ========================================
     // SELECT CASH

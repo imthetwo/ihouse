@@ -152,9 +152,14 @@
                             <div class="form-text">
                                 Changes to the rental amount will
                                 update the invoice total.
-                                Other existing invoice items are preserved.
+                                Changing the invoice date recalculates service and maintenance charges.
                             </div>
 
+                        </div>
+
+                        <div class="form-check mb-3">
+                            <input asp-for="RecalculateCharges" class="form-check-input" />
+                            <label asp-for="RecalculateCharges" class="form-check-label"></label>
                         </div>
 
                         <!-- INFORMATION -->

@@ -1,4 +1,3 @@
-using System.Data;
 using ihouse.Data;
 using ihouse.Models;
 using ihouse.Models.Enums;
@@ -13,8 +12,8 @@ namespace ihouse.Controllers;
 [Authorize(Roles = "Tenant")]
 public class PayPalController : Controller
 {
-    private readonly ApplicationDbContext _db;
-    private readonly UserManager<ApplicationUser> _users;
+    private readonly ApplicationDbContext _context;
+    private readonly UserManager<ApplicationUser> _userManager;
     private readonly PayPalService _paypal;
     private readonly ILogger<PayPalController> _logger;
 
@@ -24,8 +23,8 @@ public class PayPalController : Controller
         PayPalService paypal,
         ILogger<PayPalController> logger)
     {
-        _db = db;
-        _users = users;
+        _context = db;
+        _userManager = users;
         _paypal = paypal;
         _logger = logger;
     }
@@ -66,7 +65,7 @@ public class PayPalController : Controller
     [ValidateAntiForgeryToken]
     public async Task<IActionResult> Capture(string orderId)
     {
-        await using var write = await _db.BeginWriteAsync(WriteTransaction.Invoices);
+        await using var write = await _context.BeginWriteAsync(WriteTransaction.Invoices);
         var transaction = await GetOwnTransactionAsync(orderId);
 
         if (transaction == null)
@@ -122,9 +121,16 @@ public class PayPalController : Controller
                 return BackToCheckout(transaction.InvoiceId);
             }
 
-            if (order.Status == "APPROVED")
+            if (order.Status == "APPROVED" && order.CaptureId == null && !order.IsCapturePending)
             {
-                order = await _paypal.CaptureOrderAsync(orderId);
+                var remaining = await _context.Invoices.Where(i => i.Id == transaction.InvoiceId)
+                    .Select(i => i.TotalAmount - (i.Payments.Sum(p => (decimal?)p.Amount) ?? 0m)).SingleAsync();
+                if (remaining != transaction.AmountUSD || remaining <= 0)
+                {
+                    TempData["Error"] = "The invoice balance changed. Contact your property manager before paying again.";
+                    return BackToCheckout(transaction.InvoiceId);
+                }
+                order = await _paypal.CaptureOrderAsync(order);
             }
 
             if (!IsExpectedOrder(order, transaction))
@@ -140,9 +146,11 @@ public class PayPalController : Controller
             }
 
             if (order.Status == "VOIDED" ||
-                order.CaptureStatus is "DECLINED" or "FAILED" or "DENIED")
+                order.CaptureStatus == "DECLINED" ||
+                order.CaptureStatus == "FAILED" ||
+                order.CaptureStatus == "DENIED")
             {
-                var failedTransaction = await _db.PaymentTransactions
+                var failedTransaction = await _context.PaymentTransactions
                     .FirstOrDefaultAsync(t =>
                         t.Id == transaction.Id &&
                         t.OrderId == orderId &&
@@ -151,7 +159,7 @@ public class PayPalController : Controller
                 if (failedTransaction != null)
                 {
                     failedTransaction.Status = PaymentTransactionStatus.Failed;
-                    await _db.SaveChangesAsync();
+                    await _context.SaveChangesAsync();
                     await write.CommitAsync();
                 }
 
@@ -168,23 +176,32 @@ public class PayPalController : Controller
                     order.CaptureStatus,
                     order.CapturePendingReason);
 
-                TempData["Error"] =
-                    order.IsCapturePending
-                        ? order.CapturePendingReason == "PENDING_REVIEW"
-                            ? "PayPal is reviewing your payment. Your invoice will remain unpaid until the payment is confirmed. Please check its status later and do not pay again."
-                            : "PayPal is still processing your payment. Please check its status later and do not pay again."
-                        : "Your payment could not be confirmed. Check its status before paying again.";
+                if (order.IsCapturePending)
+                {
+                    if (order.CapturePendingReason == "PENDING_REVIEW")
+                    {
+                        TempData["Error"] = "PayPal is reviewing your payment. Your invoice will remain unpaid until the payment is confirmed. Please check its status later and do not pay again.";
+                    }
+                    else
+                    {
+                        TempData["Error"] = "PayPal is still processing your payment. Please check its status later and do not pay again.";
+                    }
+                }
+                else
+                {
+                    TempData["Error"] = "Your payment could not be confirmed. Check its status before paying again.";
+                }
 
                 return BackToCheckout(transaction.InvoiceId);
             }
 
-            if (order.CapturedAmount!.Value != transaction.AmountUSD)
+            if (order.CaptureCurrency != "USD" || order.CapturedAmount!.Value != transaction.AmountUSD)
             {
                 _logger.LogError(
                     "PayPal amount mismatch. Order={OrderId}, Expected={Expected}, Actual={Actual}",
                     orderId,
                     transaction.AmountUSD,
-                    order.CapturedAmount.Value);
+                    order.CapturedAmount);
 
                 TempData["Error"] =
                     "Your payment needs review. Please contact your property manager.";
@@ -210,7 +227,7 @@ public class PayPalController : Controller
             string captureId = order.CaptureId!;
             decimal amount = order.CapturedAmount!.Value;
 
-            var current = await _db.PaymentTransactions
+            var current = await _context.PaymentTransactions
                 .FirstOrDefaultAsync(t =>
                     t.Id == transaction.Id &&
                     t.OrderId == orderId &&
@@ -229,7 +246,7 @@ public class PayPalController : Controller
                     "Payment transaction is not active.");
             }
 
-            var invoice = await _db.Invoices
+            var invoice = await _context.Invoices
                 .Include(i => i.Payments)
                 .FirstOrDefaultAsync(i =>
                     i.Id == current.InvoiceId);
@@ -240,7 +257,7 @@ public class PayPalController : Controller
                     "Invoice not found.");
             }
 
-            var existingPayment = await _db.Payments
+            var existingPayment = await _context.Payments
                 .FirstOrDefaultAsync(p =>
                     p.PaymentMethod == PaymentMethod.PayPal &&
                     p.TransactionCode == captureId);
@@ -274,7 +291,7 @@ public class PayPalController : Controller
                         "Invoice balance changed after PayPal capture.");
                 }
 
-                _db.Payments.Add(new Payment
+                _context.Payments.Add(new Payment
                 {
                     InvoiceId = invoice.Id,
                     Amount = amount,
@@ -286,11 +303,24 @@ public class PayPalController : Controller
             }
 
             current.Status = PaymentTransactionStatus.Success;
-            current.CompletedAt ??= DateTime.UtcNow;
-            invoice.Status = paid >= invoice.TotalAmount
-                ? InvoiceStatus.Paid
-                : paid > 0 ? InvoiceStatus.PartiallyPaid : InvoiceStatus.Unpaid;
-            await _db.SaveChangesAsync();
+            if (current.CompletedAt == null)
+            {
+                current.CompletedAt = DateTime.UtcNow;
+            }
+
+            if (paid >= invoice.TotalAmount)
+            {
+                invoice.Status = InvoiceStatus.Paid;
+            }
+            else if (paid > 0)
+            {
+                invoice.Status = InvoiceStatus.PartiallyPaid;
+            }
+            else
+            {
+                invoice.Status = InvoiceStatus.Unpaid;
+            }
+            await _context.SaveChangesAsync();
             await write.CommitAsync();
 
             _logger.LogInformation(
@@ -322,7 +352,10 @@ public class PayPalController : Controller
     public async Task<IActionResult> Cancel(string? token)
     {
         var transaction = await GetOwnTransactionAsync(token);
-        if (transaction == null) return NotFound();
+        if (transaction == null)
+        {
+            return NotFound();
+        }
         return View(transaction);
     }
 
@@ -331,19 +364,34 @@ public class PayPalController : Controller
     [ActionName("Cancel")]
     public async Task<IActionResult> CancelConfirmed(string token)
     {
-        await using var write = await _db.BeginWriteAsync(WriteTransaction.Invoices);
+        await using var write = await _context.BeginWriteAsync(WriteTransaction.Invoices);
         var transaction = await GetOwnTransactionAsync(token);
-        if (transaction == null) return NotFound();
+        if (transaction == null)
+        {
+            return NotFound();
+        }
         if (transaction.Status != PaymentTransactionStatus.Pending)
             return BackToCheckout(transaction.InvoiceId);
 
         try
         {
+            if (token.StartsWith(TenantPaymentsController.PayPalInitializationPrefix, StringComparison.Ordinal))
+            {
+                TempData["Error"] = "PayPal checkout is still being verified. Use Check Payment Status before cancelling.";
+                return BackToCheckout(transaction.InvoiceId);
+            }
             if (token.StartsWith("INIT-") && transaction.CreatedAt < DateTime.UtcNow.AddMinutes(-2))
             {
-                await _db.PaymentTransactions.Where(t => t.Id == transaction.Id)
-                    .ExecuteUpdateAsync(s => s.SetProperty(t => t.Status, PaymentTransactionStatus.Expired)
-                        .SetProperty(t => t.CompletedAt, (DateTime?)DateTime.UtcNow));
+                var unfinishedRequest = await _context.PaymentTransactions
+                    .FirstOrDefaultAsync(t => t.Id == transaction.Id);
+                if (unfinishedRequest == null)
+                {
+                    return NotFound();
+                }
+
+                unfinishedRequest.Status = PaymentTransactionStatus.Expired;
+                unfinishedRequest.CompletedAt = DateTime.UtcNow;
+                await _context.SaveChangesAsync();
                 await write.CommitAsync();
                 return BackToCheckout(transaction.InvoiceId);
             }
@@ -353,33 +401,43 @@ public class PayPalController : Controller
 
             if (order.IsCapturePending)
             {
-                TempData["Error"] = order.CapturePendingReason == "PENDING_REVIEW"
-                    ? "This checkout cannot be cancelled because PayPal is reviewing the payment. Check the transaction in PayPal, then use Check Payment Status here. Do not pay again."
-                    : "This checkout cannot be cancelled because PayPal is already processing the payment. Use Check Payment Status later and do not pay again.";
+                if (order.CapturePendingReason == "PENDING_REVIEW")
+                {
+                    TempData["Error"] = "This checkout cannot be cancelled because PayPal is reviewing the payment. Check the transaction in PayPal, then use Check Payment Status here. Do not pay again.";
+                }
+                else
+                {
+                    TempData["Error"] = "This checkout cannot be cancelled because PayPal is already processing the payment. Use Check Payment Status later and do not pay again.";
+                }
                 return BackToCheckout(transaction.InvoiceId);
             }
 
-            // An approved order still needs our Capture action to charge the customer.
-            // That action shares this lock and refuses cancelled transactions.
             if (order.IsCaptured)
             {
                 return RedirectToAction(nameof(Return), new { token });
             }
-            if (order.Status == "COMPLETED" ||
+            if (order.Status is "APPROVED" or "COMPLETED" ||
                 (order.CaptureId != null && !order.IsFailed))
             {
-                TempData["Error"] = "This checkout cannot be cancelled because PayPal has already started processing the payment. Use Check Payment Status to verify the result.";
+                TempData["Error"] = "This checkout has already been approved or processed by PayPal. Use Check Payment Status to verify the result before paying again.";
                 return BackToCheckout(transaction.InvoiceId);
             }
-            if (!order.IsFailed && order.Status is not ("CREATED" or "PAYER_ACTION_REQUIRED" or "APPROVED"))
+            if (!order.IsFailed && order.Status is not ("CREATED" or "PAYER_ACTION_REQUIRED"))
             {
                 TempData["Error"] = "Payment status is uncertain. Please check it before cancelling.";
                 return BackToCheckout(transaction.InvoiceId);
             }
 
-            await _db.PaymentTransactions.Where(t => t.Id == transaction.Id)
-                .ExecuteUpdateAsync(s => s.SetProperty(t => t.Status, PaymentTransactionStatus.Cancelled)
-                    .SetProperty(t => t.CompletedAt, (DateTime?)DateTime.UtcNow));
+            var pendingRequest = await _context.PaymentTransactions
+                .FirstOrDefaultAsync(t => t.Id == transaction.Id);
+            if (pendingRequest == null)
+            {
+                return NotFound();
+            }
+
+            pendingRequest.Status = PaymentTransactionStatus.Cancelled;
+            pendingRequest.CompletedAt = DateTime.UtcNow;
+            await _context.SaveChangesAsync();
             await write.CommitAsync();
             TempData["Success"] = "Payment cancelled. You can now choose another payment method.";
         }
@@ -395,10 +453,23 @@ public class PayPalController : Controller
         PayPalOrderDetails order,
         PaymentTransaction transaction)
     {
-        return
-            order.ReferenceId == $"IHOUSE-{transaction.InvoiceId}" &&
-            order.Currency == "USD" &&
-            order.OrderAmount == transaction.AmountUSD;
+        // Dung hoa don, dung loai tien va dung so tien da luu khi tao order.
+        if (order.OrderId != transaction.OrderId || order.ReferenceId != $"IHOUSE-{transaction.InvoiceId}")
+        {
+            return false;
+        }
+
+        if (order.Currency != "USD")
+        {
+            return false;
+        }
+
+        if (order.OrderAmount != transaction.AmountUSD)
+        {
+            return false;
+        }
+
+        return true;
     }
 
     private RedirectToActionResult BackToCheckout(int invoiceId)
@@ -415,19 +486,23 @@ public class PayPalController : Controller
         if (string.IsNullOrWhiteSpace(orderId))
             return null;
 
-        string? userId = _users.GetUserId(User);
+        string? userId = _userManager.GetUserId(User);
 
         if (string.IsNullOrWhiteSpace(userId))
             return null;
 
-        return await _db.PaymentTransactions
+        // Buoc 1: tim order PayPal do chinh tai khoan nay yeu cau.
+        var transactions = _context.PaymentTransactions
             .AsNoTracking()
-            .FirstOrDefaultAsync(t =>
-                t.OrderId == orderId &&
+            .Where(t => t.OrderId == orderId &&
                 t.PaymentMethod == PaymentMethod.PayPal &&
-                t.RequestedByUserId == userId &&
-                _db.ContractTenants.Any(ct =>
-                    ct.ContractId == t.Invoice.ContractId &&
-                    ct.Tenant.ApplicationUserId == userId));
+                t.RequestedByUserId == userId);
+
+        // Buoc 2: hoa don phai thuoc hop dong cua nguoi thue nay.
+        transactions = transactions.Where(t => _context.ContractTenants.Any(ct =>
+            ct.ContractId == t.Invoice.ContractId &&
+            ct.Tenant.ApplicationUserId == userId));
+
+        return await transactions.FirstOrDefaultAsync();
     }
 }

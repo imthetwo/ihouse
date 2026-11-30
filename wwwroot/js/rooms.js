@@ -1,8 +1,8 @@
 document.addEventListener("DOMContentLoaded", function () {
 
     const rows = Array.from(
-        document.querySelectorAll(".room-row")
-    );
+        document.querySelectorAll("tr")
+    ).filter(row => row.classList.contains("room-row"));
 
     const search = document.getElementById("roomSearch");
     const type = document.getElementById("typeFilter");
@@ -14,12 +14,16 @@ document.addEventListener("DOMContentLoaded", function () {
 
     const prevBtn = document.getElementById("prevBtn");
     const nextBtn = document.getElementById("nextBtn");
+    const resetFilters = document.getElementById("resetFilters");
+    if (!(search instanceof HTMLInputElement) || !(type instanceof HTMLSelectElement) ||
+        !(status instanceof HTMLSelectElement) || !(prevBtn instanceof HTMLButtonElement) ||
+        !(nextBtn instanceof HTMLButtonElement) || !pageNumbers || !resultCount || !emptyMessage || !resetFilters) return;
 
     const pageSize = 10;
     let currentPage = 1;
 
     // FILTER AND PAGINATION
-    function render() {
+    const render = () => {
 
         const keyword = search.value.trim().toLowerCase();
 
@@ -80,7 +84,7 @@ document.addEventListener("DOMContentLoaded", function () {
             const button = document.createElement("button");
 
             button.type = "button";
-            button.textContent = i;
+            button.textContent = String(i);
 
             button.className = i === currentPage
                 ? "btn btn-sm btn-primary"
@@ -98,7 +102,7 @@ document.addEventListener("DOMContentLoaded", function () {
 
         prevBtn.disabled = currentPage === 1 || total === 0;
         nextBtn.disabled = currentPage === totalPages || total === 0;
-    }
+    };
 
     // Reset pagination after filtering
     function resetPage() {
@@ -110,7 +114,7 @@ document.addEventListener("DOMContentLoaded", function () {
     type.addEventListener("change", resetPage);
     status.addEventListener("change", resetPage);
 
-    document.getElementById("resetFilters").onclick = function () {
+    resetFilters.onclick = function () {
         search.value = "";
         type.value = "";
         status.value = "";

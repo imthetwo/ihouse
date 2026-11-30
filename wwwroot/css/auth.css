@@ -185,19 +185,6 @@ body.auth-body {
     font-size: 13px;
 }
 
-/* Hide illustration to match existing login design */
-
-.login-house-image {
-    display: none;
-}
-
-    .login-house-image img {
-        display: block;
-        width: 100%;
-        height: auto;
-        object-fit: contain;
-    }
-
 /* ===== 5. LOGIN RIGHT PANEL ===== */
 
 .login-right-column {

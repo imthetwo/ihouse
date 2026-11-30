@@ -25,4 +25,6 @@ public class InvoiceEditViewModel
         ErrorMessage = "Rent amount must be greater than zero.")]
     [Display(Name = "Monthly Rent (USD)")]
     public decimal RentAmount { get; set; }
+    [Display(Name = "Recalculate service and maintenance charges")]
+    public bool RecalculateCharges { get; set; }
 }

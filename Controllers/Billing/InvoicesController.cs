@@ -63,9 +63,8 @@ public class InvoicesController : Controller
     // ==========================================
     // 3. GET CONTRACT PERIOD
     // ==========================================
-
     [HttpGet]
-    public async Task<IActionResult> ContractPeriod(int id)
+    public async Task<IActionResult> ContractPeriod(int id, DateOnly? invoiceDate)
     {
         var contract = await _context.Contracts
             .AsNoTracking()
@@ -75,6 +74,7 @@ public class InvoicesController : Controller
             .Select(c => new
             {
                 c.Id,
+                c.RoomId,
                 c.ContractStartDate,
                 c.ContractEndDate,
                 c.RentPrice,
@@ -87,6 +87,11 @@ public class InvoicesController : Controller
             return NotFound();
         }
 
+        var day = invoiceDate.GetValueOrDefault(DateOnly.FromDateTime(DateTime.Today));
+        if (day < contract.ContractStartDate) day = contract.ContractStartDate;
+        if (day > contract.ContractEndDate) day = contract.ContractEndDate;
+        var (rates, error) = await InvoiceCalculator.ResolveRatesAsync(_context,
+            new Contract { Id = contract.Id, RoomId = contract.RoomId, ContractStartDate = contract.ContractStartDate }, day);
         return Json(new
         {
             contractId = contract.Id,
@@ -95,7 +100,10 @@ public class InvoicesController : Controller
             endDate = contract.ContractEndDate
                 .ToString("yyyy-MM-dd"),
             monthlyRent = contract.RentPrice,
-            roomNumber = contract.RoomNumber
+            roomNumber = contract.RoomNumber,
+            electricity = rates.TryGetValue(ServiceType.Electricity, out var electricity) ? (decimal?)electricity : null,
+            water = rates.TryGetValue(ServiceType.Water, out var water) ? (decimal?)water : null,
+            billingError = error
         });
     }
 
@@ -108,11 +116,7 @@ public class InvoicesController : Controller
     public async Task<IActionResult> Create(
         InvoiceFormViewModel model)
     {
-        await using var write = await _context.BeginWriteAsync(WriteTransaction.Invoices);
-        await _context.Database.ExecuteSqlInterpolatedAsync(
-            $"SELECT pg_advisory_xact_lock(73421, {WriteTransaction.Meters})");
-        await _context.Database.ExecuteSqlInterpolatedAsync(
-            $"SELECT pg_advisory_xact_lock(73421, {WriteTransaction.Maintenance})");
+        await using var write = await BeginBillingWriteAsync();
         if (model.ContractId <= 0)
         {
             ModelState.AddModelError(
@@ -361,7 +365,7 @@ public class InvoicesController : Controller
         try
         {
             await using var transaction =
-                await _context.BeginWriteAsync(WriteTransaction.Invoices);
+                await BeginBillingWriteAsync();
 
             var invoice = await _context.Invoices
                 .Include(i => i.InvoiceItems)
@@ -444,13 +448,7 @@ public class InvoicesController : Controller
                 return View(model);
             }
 
-            if (invoice.InvoiceItems.Any(i => i.ItemType != InvoiceItemType.Rent) &&
-                (invoice.InvoiceDate.Year != model.InvoiceDate.Year || invoice.InvoiceDate.Month != model.InvoiceDate.Month))
-            {
-                ModelState.AddModelError("", "An invoice with service charges must stay in its original month.");
-                model.ContractId = invoice.ContractId;
-                return View(model);
-            }
+            var recalculate = model.RecalculateCharges || invoice.InvoiceDate != model.InvoiceDate;
             var rentItem = rentItems[0];
 
             rentItem.Quantity = 1;
@@ -459,6 +457,23 @@ public class InvoicesController : Controller
 
             invoice.InvoiceDate = model.InvoiceDate;
             invoice.DueDate = model.DueDate;
+            if (recalculate)
+            {
+                await _context.MaintenanceRequests.Where(r => r.BilledInvoiceId == id)
+                    .ExecuteUpdateAsync(s => s.SetProperty(r => r.BilledInvoiceId, (int?)null));
+                foreach (var item in invoice.InvoiceItems.Where(i => i != rentItem).ToList())
+                {
+                    _context.InvoiceItems.Remove(item);
+                    invoice.InvoiceItems.Remove(item);
+                }
+                var error = await InvoiceCalculator.AddServicesAsync(_context, contract!, invoice);
+                if (error != null)
+                {
+                    ModelState.AddModelError("", error);
+                    model.ContractId = invoice.ContractId;
+                    return View(model);
+                }
+            }
 
             invoice.TotalAmount =
                 invoice.InvoiceItems.Sum(i => i.Amount);
@@ -535,7 +550,7 @@ public class InvoicesController : Controller
         try
         {
             await using var transaction =
-                await _context.BeginWriteAsync(WriteTransaction.Invoices);
+                await _context.BeginWriteAsync(WriteTransaction.Invoices, WriteTransaction.Maintenance);
 
             var invoice = await _context.Invoices
                 .Include(i => i.InvoiceItems)
@@ -589,6 +604,10 @@ public class InvoicesController : Controller
     // ==========================================
     // 10. PAYMENT SAFETY CHECK
     // ==========================================
+
+    private Task<Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction> BeginBillingWriteAsync() =>
+        _context.BeginWriteAsync(WriteTransaction.Rooms, WriteTransaction.Invoices,
+            WriteTransaction.Meters, WriteTransaction.Prices, WriteTransaction.Maintenance);
 
     private async Task<bool> HasPaymentHistoryAsync(
         int invoiceId)

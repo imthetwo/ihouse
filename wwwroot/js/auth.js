@@ -1,12 +1,14 @@
 document.querySelectorAll('input[type="password"]').forEach(function (input) {
+    if (!(input instanceof HTMLInputElement)) return;
+    const parent = input.parentNode;
 
     // Avoid duplicate wrappers
-    if (input.closest(".password-box")) return;
+    if (!parent || input.closest(".password-box")) return;
 
     const wrapper = document.createElement("div");
     wrapper.className = "password-box";
 
-    input.parentNode.insertBefore(wrapper, input);
+    parent.insertBefore(wrapper, input);
     wrapper.appendChild(input);
 
     input.classList.add("password-input");

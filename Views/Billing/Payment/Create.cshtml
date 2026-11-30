@@ -73,6 +73,7 @@
                           method="post">
 
                         @Html.AntiForgeryToken()
+                        <input type="hidden" asp-for="ReceiptRequestId" />
 
                         <!-- VALIDATION -->
                         <div asp-validation-summary="ModelOnly"

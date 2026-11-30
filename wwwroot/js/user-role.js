@@ -8,7 +8,7 @@ document.addEventListener("DOMContentLoaded", function () {
 	const passwordIcon =
 		document.getElementById("passwordIcon");
 
-	if (passwordInput && toggleButton && passwordIcon) {
+	if (passwordInput instanceof HTMLInputElement && toggleButton && passwordIcon) {
 		toggleButton.addEventListener("click", function () {
 			const showPassword =
 				passwordInput.type === "password";

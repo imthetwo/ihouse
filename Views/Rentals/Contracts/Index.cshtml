@@ -66,11 +66,11 @@
                                     @(primary?.Tenant.FullName ?? "-")
                                 </td>
 
-                                <td>@contract.ContractStartDate</td>
-                                <td>@contract.ContractEndDate</td>
+                                <td>@contract.ContractStartDate.ToString("dd/MM/yyyy")</td>
+                                <td>@contract.ContractEndDate.ToString("dd/MM/yyyy")</td>
 
                                 <td>
-                                    @contract.RentPrice.ToString("C ", usd)
+                                    @contract.RentPrice.ToString("C2", usd)
                                 </td>
 
                                 <td>

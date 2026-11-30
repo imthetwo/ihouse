@@ -5,6 +5,8 @@ namespace ihouse.ViewModels.Payment;
 
 public class PaymentFormViewModel : IValidatableObject
 {
+    public Guid ReceiptRequestId { get; set; }
+
     [Required(ErrorMessage = "Please select an invoice.")]
     [Range(
         1,

@@ -147,6 +147,7 @@ public class TenantDashboardController : Controller
                         ItemType = item.ItemType.ToString(),
                         Description = item.Description,
                         Quantity = item.Quantity,
+                        Unit = item.Unit,
                         UnitPrice = item.UnitPrice,
                         Amount = item.Amount
                     })

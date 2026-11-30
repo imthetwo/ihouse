@@ -3,7 +3,7 @@
 const copyButton = document.getElementById("copyInvitationButton");
 copyButton?.addEventListener("click", async function () {
     const input = document.getElementById("invitationCode");
-    if (!input) return;
+    if (!(input instanceof HTMLInputElement)) return;
     let copied = false;
     try {
         await navigator.clipboard.writeText(input.value);

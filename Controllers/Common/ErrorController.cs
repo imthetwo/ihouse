@@ -23,18 +23,35 @@ public class ErrorController : Controller
 
         var error = HttpContext.Features.Get<IExceptionHandlerPathFeature>();
         if (error != null)
+        {
             _logger.LogError(error.Error, "Request failed at {Path}", error.Path);
+        }
 
         return View("Error");
     }
 
     public IActionResult Status(int code)
     {
-        Response.StatusCode = code >= 400 && code <= 599 ? code : 500;
-        ViewBag.ErrorTitle = code == 404 ? "Page not found" : "Unable to complete your request";
-        ViewBag.ErrorMessage = code == 404
-            ? "This page is no longer available. Please return to the home page."
-            : "Please try again. If the problem continues, contact your property manager.";
+        if (code >= 400 && code <= 599)
+        {
+            Response.StatusCode = code;
+        }
+        else
+        {
+            Response.StatusCode = 500;
+        }
+
+        if (code == 404)
+        {
+            ViewBag.ErrorTitle = "Page not found";
+            ViewBag.ErrorMessage = "This page is no longer available. Please return to the home page.";
+        }
+        else
+        {
+            ViewBag.ErrorTitle = "Unable to complete your request";
+            ViewBag.ErrorMessage = "Please try again. If the problem continues, contact your property manager.";
+        }
+
         return View("Error");
     }
 }
