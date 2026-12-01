@@ -41,8 +41,8 @@ public class TenantDashboardController : Controller
     {
         var userId = _userManager.GetUserId(User);
 
-        if (string.IsNullOrWhiteSpace(userId))
-            return Challenge();
+            if (string.IsNullOrWhiteSpace(userId))
+                return Challenge();
 
         var tenant = await _db.Tenants
             .AsNoTracking()
